@@ -1052,7 +1052,8 @@ export const app = express();
 // See: https://expressjs.com/en/guide/behind-proxies.html
 app.set("trust proxy", 2);
 
-app.use(express.json());
+// Matches body-parser's default JSON limit ("100kb") and also caps proxied bodies
+export const MAX_REQUEST_BODY_BYTES = 100 * 1024;
 
 // Rate limiter skip function - exported for testing
 export function shouldSkipRateLimit(req: express.Request): boolean {
@@ -1181,12 +1182,42 @@ export function createTimeoutMiddleware(timeoutMs?: number) {
       }
     });
 
+    // The socket timeouts above reset whenever bytes arrive, so a slow but
+    // steady upload never trips them. Cap the total time to receive the request.
+    const deadline = setTimeout(() => {
+      if (req.complete) {
+        return;
+      }
+      // lgtm[js/log-injection] - All user inputs sanitized by sanitizeLogValue
+      console.error(
+        `⏱️  Request body not received within ${timeout}ms: ${sanitizeLogValue(
+          req.method,
+        )} ${sanitizeLogValue(req.path)}`,
+      );
+      if (res.headersSent) {
+        req.destroy();
+        return;
+      }
+      res.once("finish", () => req.destroy());
+      res.setHeader("Connection", "close");
+      res.status(408).json({
+        error: "Request timeout",
+        timeout: `${timeout}ms`,
+      });
+    }, timeout);
+    const clearDeadline = () => clearTimeout(deadline);
+    res.once("finish", clearDeadline);
+    res.once("close", clearDeadline);
+
     next();
   };
 }
 
 // Apply timeout middleware
 app.use(createTimeoutMiddleware());
+
+// Registered after the timeout middleware so its deadline covers JSON body reads
+app.use(express.json({limit: MAX_REQUEST_BODY_BYTES}));
 
 // Add essential security headers (similar to helmet)
 export function securityHeaders(
@@ -1453,10 +1484,83 @@ export async function healthHandler(_req: express.Request, res: express.Response
 // Health check endpoint (no authentication required)
 app.get("/health", healthHandler);
 
+// Bodies read by proxyBodyLimit, forwarded by proxyReqHandler
+const proxiedBodies = new WeakMap<express.Request, Buffer>();
+
+function rejectOversizedBody(req: express.Request, res: express.Response, limit: number) {
+  // lgtm[js/log-injection] - All user inputs sanitized by sanitizeLogValue
+  console.error(
+    `🚫 Request body exceeds ${limit} bytes: ${sanitizeLogValue(req.method)} ${sanitizeLogValue(
+      req.path,
+    )}`,
+  );
+  // Drop the connection instead of draining the rest of the upload
+  res.once("finish", () => req.destroy());
+  res.setHeader("Connection", "close");
+  res.status(413).json({
+    error: "Payload too large",
+    limit: `${limit} bytes`,
+  });
+}
+
+// Buffers the request body up to `limit` bytes before anything is sent to ChromaDB,
+// regardless of Content-Type or Transfer-Encoding.
+export function createProxyBodyLimitMiddleware(limit = MAX_REQUEST_BODY_BYTES) {
+  return function proxyBodyLimit(
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction,
+  ) {
+    // Already consumed (and size-checked) by express.json()
+    if (req.readableEnded) {
+      return next();
+    }
+
+    const declaredLength = req.headers["content-length"];
+    if (declaredLength !== undefined && Number(declaredLength) > limit) {
+      return rejectOversizedBody(req, res, limit);
+    }
+
+    const chunks: Buffer[] = [];
+    let received = 0;
+
+    const cleanup = () => {
+      req.off("data", onData);
+      req.off("end", onEnd);
+      req.off("error", cleanup);
+      req.off("close", cleanup);
+    };
+    const onData = (chunk: Buffer) => {
+      received += chunk.length;
+      if (received > limit) {
+        cleanup();
+        req.pause();
+        rejectOversizedBody(req, res, limit);
+        return;
+      }
+      chunks.push(chunk);
+    };
+    const onEnd = () => {
+      cleanup();
+      if (received > 0) {
+        proxiedBodies.set(req, Buffer.concat(chunks, received));
+      }
+      next();
+    };
+
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("error", cleanup);
+    req.on("close", cleanup);
+  };
+}
+
+export const proxyBodyLimit = createProxyBodyLimitMiddleware();
+
 // Proxy handlers - exported for testing
 // proxyReq type is from http-proxy-middleware internal types
 export function proxyReqHandler(
-  _proxyReq: ClientRequest,
+  proxyReq: ClientRequest,
   req: express.Request,
   _res: express.Response,
 ) {
@@ -1464,6 +1568,15 @@ export function proxyReqHandler(
   const sanitizedUrl = sanitizeForLogging(req.url);
   // lgtm[js/log-injection] - All user inputs sanitized (HTTP method allowlist + URL sanitization)
   console.log(`🔄 Proxying ${sanitizedMethod} ${sanitizedUrl} → ChromaDB`);
+
+  // http-proxy pipes the already-ended request after this, which ends proxyReq
+  const body = proxiedBodies.get(req);
+  if (body) {
+    proxiedBodies.delete(req);
+    proxyReq.removeHeader("transfer-encoding");
+    proxyReq.setHeader("content-length", body.length);
+    proxyReq.write(body);
+  }
 }
 
 export function proxyErrorHandler(
@@ -1506,6 +1619,7 @@ app.use(trackConnection);
 // This must be LAST to catch all non-MCP, non-health requests
 app.use(
   authenticateMCP,
+  proxyBodyLimit,
   createProxyMiddleware({
     target: `http://${chromaConfig.host}:${chromaConfig.port}`,
     changeOrigin: true,

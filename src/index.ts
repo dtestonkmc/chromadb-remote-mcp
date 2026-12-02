@@ -17,6 +17,7 @@ import {
 import {config} from "dotenv";
 import rateLimit from "express-rate-limit";
 import {timingSafeEqual} from "crypto";
+import {isIP} from "net";
 import {createChromaTools, handleChromaTool} from "./chroma-tools.js";
 import type {ChromaConfig} from "./types.js";
 
@@ -1045,12 +1046,55 @@ export function getPingTimeout(): number {
 // Express app setup
 export const app = express();
 
-// Trust proxy - Required for rate limiting behind reverse proxy
-// Tailscale Funnel setup: Client → Tailscale → Caddy → Express (2 proxies)
-// Trust the first 2 proxies (Tailscale + Caddy) to prevent X-Forwarded-For spoofing
-// For non-Tailscale deployments with only Caddy, set to 1
+const TRUST_PROXY_PRESETS = new Set(["loopback", "linklocal", "uniquelocal"]);
+
+function isValidTrustProxyEntry(entry: string): boolean {
+  if (TRUST_PROXY_PRESETS.has(entry)) {
+    return true;
+  }
+
+  const slash = entry.indexOf("/");
+  if (slash === -1) {
+    return isIP(entry) !== 0;
+  }
+
+  const family = isIP(entry.slice(0, slash));
+  const prefix = entry.slice(slash + 1);
+  if (family === 0 || !/^\d+$/.test(prefix)) {
+    return false;
+  }
+  const bits = parseInt(prefix, 10);
+  // A zero-length prefix trusts every address, which lets any client choose its own IP
+  return bits >= 1 && bits <= (family === 4 ? 32 : 128);
+}
+
+// Parse TRUST_PROXY into an Express "trust proxy" address list.
+// Unset means no proxy is trusted and the socket address is the client address.
+// Hop counts and `true` are refused: they trust whatever peer connects, so a client
+// reaching this process over a shorter path could pick its own rate-limit key.
 // See: https://expressjs.com/en/guide/behind-proxies.html
-app.set("trust proxy", 2);
+export function parseTrustProxy(envValue: string | undefined): false | string[] {
+  const value = envValue?.trim().toLowerCase();
+  if (!value || value === "false" || value === "0") {
+    return false;
+  }
+
+  const entries = value
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  if (entries.length === 0 || !entries.every(isValidTrustProxyEntry)) {
+    console.warn(
+      `⚠️  Invalid TRUST_PROXY value "${sanitizeLogValue(envValue)}". ` +
+        "Use comma-separated proxy IPs/subnets or loopback/linklocal/uniquelocal. Trusting no proxies.",
+    );
+    return false;
+  }
+  return entries;
+}
+
+const trustProxySetting = parseTrustProxy(process.env.TRUST_PROXY);
+app.set("trust proxy", trustProxySetting);
 
 app.use(express.json());
 
@@ -1538,10 +1582,12 @@ export function getConfigStatus(): {
   allowQueryAuth: string;
   chromaTenant: string;
   chromaDatabase: string;
+  trustProxy: string;
 } {
   return {
     port: formatConfigValue(process.env.PORT, "3000"),
     rateLimit: formatConfigValue(process.env.RATE_LIMIT_MAX, "100", " req/15min"),
+    trustProxy: formatConfigValue(String(trustProxySetting), "false"),
     requestTimeout: formatConfigValue(
       process.env.REQUEST_TIMEOUT
         ? (parseInt(process.env.REQUEST_TIMEOUT) / 1000).toString()
@@ -1595,6 +1641,7 @@ export async function main() {
    Auth Token:   ${MCP_AUTH_TOKEN ? "✅ Enabled" : "⚠️  DISABLED (not recommended for production)"}
    Query Auth:   ${config.allowQueryAuth}
    Rate Limit:   ${config.rateLimit}
+   Trust Proxy:  ${config.trustProxy}
 
 ⚙️  Configuration
    Log Level:    ${config.logLevel}

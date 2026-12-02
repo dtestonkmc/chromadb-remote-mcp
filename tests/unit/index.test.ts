@@ -24,6 +24,7 @@ import {
   listToolsHandler,
   mcpHandler,
   mcpLog,
+  parseTrustProxy,
   proxyErrorHandler,
   proxyReqHandler,
   readResourceHandler,
@@ -521,6 +522,67 @@ describe("index.ts", () => {
       const result = shouldSkipRateLimit(req);
 
       expect(result).toBe(false);
+    });
+  });
+
+  describe("parseTrustProxy", () => {
+    let consoleWarnSpy: jest.SpiedFunction<typeof console.warn>;
+
+    beforeEach(() => {
+      consoleWarnSpy = jest.spyOn(console, "warn").mockImplementation(() => {
+        // Empty to suppress console output during tests
+      });
+    });
+
+    afterEach(() => {
+      consoleWarnSpy.mockRestore();
+    });
+
+    it("should trust no proxy when unset or disabled", () => {
+      expect(parseTrustProxy(undefined)).toBe(false);
+      expect(parseTrustProxy("")).toBe(false);
+      expect(parseTrustProxy("  ")).toBe(false);
+      expect(parseTrustProxy("false")).toBe(false);
+      expect(parseTrustProxy("0")).toBe(false);
+      expect(consoleWarnSpy).not.toHaveBeenCalled();
+    });
+
+    it("should accept presets, addresses, and subnets", () => {
+      expect(parseTrustProxy(" Loopback , 172.18.0.0/16,10.0.0.2, fd00::/8, ::1,")).toEqual([
+        "loopback",
+        "172.18.0.0/16",
+        "10.0.0.2",
+        "fd00::/8",
+        "::1",
+      ]);
+      expect(parseTrustProxy("linklocal,uniquelocal,192.168.1.1/32,::1/128")).toEqual([
+        "linklocal",
+        "uniquelocal",
+        "192.168.1.1/32",
+        "::1/128",
+      ]);
+      expect(consoleWarnSpy).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      "true",
+      "1",
+      "2",
+      ",",
+      "proxy.local",
+      "0.0.0.0/0",
+      "::/0",
+      "10.0.0.0/33",
+      "fd00::/129",
+      "10.0.0.0/8a",
+      "10.0.0.0/",
+      "example/8",
+      "loopback,2",
+    ])("should refuse %p and trust no proxy", (value) => {
+      expect(parseTrustProxy(value)).toBe(false);
+      expect(consoleWarnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("Invalid TRUST_PROXY value"),
+      );
     });
   });
 

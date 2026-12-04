@@ -244,6 +244,7 @@ cp .env.example .env
 | `MCP_AUTH_TOKEN`    | MCP 및 REST API 인증 토큰                                       | -                  | **예** (공개 접근 시) |
 | `CHROMA_AUTH_TOKEN` | ChromaDB 인증 토큰 (ChromaDB에서 인증이 필요한 경우)            | -                  | 아니오                |
 | `RATE_LIMIT_MAX`    | IP당 15분당 최대 요청 수                                        | `100`              | 아니오                |
+| `TRUST_PROXY`       | `X-Forwarded-For`로 클라이언트 IP를 지정할 수 있는 프록시 IP/서브넷 목록 (쉼표로 구분, 또는 `loopback`/`linklocal`/`uniquelocal`). 미설정 시 프록시를 신뢰하지 않음 | - (Compose에서는 `uniquelocal`) | 아니오 |
 | `ALLOWED_ORIGINS`   | 허용된 origin 목록 (쉼표로 구분, DNS rebinding 방어)            | -                  | 아니오                |
 | `ALLOW_QUERY_AUTH`  | 쿼리 파라미터 인증 활성화 (`?apiKey=TOKEN`)                     | `true`             | 아니오                |
 

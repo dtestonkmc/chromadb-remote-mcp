@@ -232,6 +232,7 @@ cp .env.example .env
 | `MCP_AUTH_TOKEN`    | Authentication token for MCP and REST API                            | -                  | **Yes** (for public access) |
 | `CHROMA_AUTH_TOKEN` | ChromaDB auth token (if ChromaDB requires auth)                      | -                  | No                          |
 | `RATE_LIMIT_MAX`    | Max requests per IP per 15 minutes                                   | `100`              | No                          |
+| `TRUST_PROXY`       | Comma-separated proxy IPs/subnets (or `loopback`/`linklocal`/`uniquelocal`) allowed to set the client IP via `X-Forwarded-For`. Unset trusts no proxy | - (`uniquelocal` in Compose) | No |
 | `ALLOWED_ORIGINS`   | Comma-separated list of allowed origins (DNS rebinding protection)   | -                  | No                          |
 | `ALLOW_QUERY_AUTH`  | Enable authentication via query parameters (`?apiKey=TOKEN`)         | `true`             | No                          |
 

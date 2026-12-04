@@ -29,6 +29,8 @@ services:
       - CHROMA_DATABASE=${CHROMA_DATABASE:-default_database}
       - CHROMA_AUTH_TOKEN=${CHROMA_AUTH_TOKEN}
       - RATE_LIMIT_MAX=${RATE_LIMIT_MAX:-100}
+      # Caddy reaches this service over the private Docker network and overwrites X-Forwarded-For
+      - TRUST_PROXY=${TRUST_PROXY:-uniquelocal}
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS}
       - ALLOW_QUERY_AUTH=${ALLOW_QUERY_AUTH:-true}
       - REQUEST_TIMEOUT=${REQUEST_TIMEOUT:-120000}
